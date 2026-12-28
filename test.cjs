@@ -1,0 +1,94 @@
+// Run with node test.cjs and playwright-core on NODE_PATH.
+const {chromium} = require('playwright-core');
+const assert = require('node:assert/strict');
+const script = require('node:fs').readFileSync('YouTube-Plug.user.js','utf8');
+const url = 'https://yt3.googleusercontent.com/SV9SB2jQdpR7PaDOusFKOwkQGU0CNmWqk4kifzg4O0FYKM0qBpe3BnBUjMdlSCO5johEz_qM';
+const thumb = url + '=w48-h48-c-k-nd';
+const fixture = `<body>
+<div role="dialog"><img width="48" height="48" src="${thumb}"></div>
+<div id="avatar"><img width="48" height="48" src="${thumb}"></div>
+<ytd-comment-thread-renderer><ytd-comment-view-model><div id="main">
+<div id="content-text">０：１０ 8.32 / *Luna<br>0:50 07.3月9日 / レミオロメン<br>1:00 13.05410-(ん) / RADWIMPS<br>2:00 :emoji: / :hello:<br>3:23 MC / Talk<br>１２：４２ 〔10〕 JANE DOE / Artist<br>38:12~43:24 A/B / Hi</div>
+</div></ytd-comment-view-model></ytd-comment-thread-renderer></body>`;
+(async () => {
+  const browser = await chromium.launch({channel:'chrome'});
+  try {
+    const p = await browser.newPage();
+    p.setDefaultTimeout(5000);
+    const errors = [];
+    p.on('pageerror', e => errors.push(e.message));
+    const images = new Map();
+    if (process.env.LIVE) {
+      const exec = require('node:util').promisify(require('node:child_process').execFile);
+      await Promise.all([url,thumb].map(async src => {
+        const {stdout} = await exec('curl.exe',['--max-time','24','-fsS',src],{encoding:'buffer'});
+        images.set(src,stdout);
+      }));
+    }
+    await p.route('**/*', async route => {
+      const src = route.request().url();
+      if(src === thumb || src === url) {
+        if(images.has(src)) return route.fulfill({contentType:'image/png',body:images.get(src)});
+        return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>'});
+      }
+      if(src.includes('/youtubei/v1/get_panel')) return route.fulfill({json:{segments:[
+        {transcriptSegmentViewModel:{timestamp:'0:01',simpleText:'One'}},
+        {transcriptSegmentRenderer:{startMs:65000,snippet:{runs:[{text:'Two'}]}}}
+      ]}});
+      if(route.request().isNavigationRequest()) return route.fulfill({contentType:'text/html; charset=utf-8',body:fixture});
+      return route.abort();
+    });
+    await p.goto('https://www.youtube.com/@RirisyaMusic/membership',{waitUntil:'domcontentloaded'});
+    await p.evaluate(() => {
+      window.GM_setClipboard = text => window.result = text;
+      window.GM_getValue = (_,v) => v;
+      window.GM_addStyle = css => document.head.appendChild(document.createElement('style')).textContent = css;
+      window.ytcfg = {data_:{INNERTUBE_CLIENT_VERSION:'test'}};
+    });
+    await p.evaluate(script);
+    const img = p.locator('[role=dialog] img');
+    await img.hover();
+    const card = p.locator('#yt-plug-preview');
+    assert.equal(await card.locator('img').getAttribute('src'),url);
+    await card.locator('img').evaluate(x=>x.decode(),null,{timeout:22000});
+    const width = await card.locator('img').evaluate(x=>x.naturalWidth);
+    await img.evaluate(x=>x.decode());
+    console.log('image width',await img.evaluate(x=>x.naturalWidth),width);
+    if(images.size) assert.ok(width > 48);
+    await card.locator('button').click();
+    assert.equal(await p.evaluate(()=>window.result),url);
+    await p.keyboard.press('Escape');
+    await p.locator('#avatar img').hover();
+    await p.waitForTimeout(300);
+    assert.equal(await card.count(),0);
+    await p.evaluate(()=>{history.pushState({},'','/watch?v=abcdefghijk');document.dispatchEvent(new Event('yt-navigate-finish'))});
+    const songs=p.locator('.yt-comment-local-result-panel textarea').first();
+    const out=await songs.inputValue();
+    console.log(out);
+    for(const title of ['8.32','3月9日','05410-(ん)','JANE DOE','A/B']) assert.ok(out.includes(title));
+    assert.doesNotMatch(out,/07\.3|13\.05|〔10〕|emoji|MC/);
+    assert.equal(out.split('\n').length,5);
+    assert.match(await p.locator('.yt-comment-local-result-panel').innerText(),/38:12/);
+    const copy=p.locator('.yt-comment-copy-btn');
+    await copy.click({force:true});
+    assert.match(await p.evaluate(()=>window.result),/\n0:50/);
+    await copy.click({force:true,modifiers:['Shift']});
+    assert.match(await p.evaluate(()=>window.result),/content-text/);
+    await p.locator('.yt-comment-ai-btn').click({force:true});
+    await p.locator('#yt-comment-ai-modal').waitFor();
+    await p.evaluate(()=>document.querySelector('#yt-comment-ai-modal').style.display='none');
+    await p.evaluate(()=>document.querySelector('#content-text').textContent='1曲目 38:12~43:24「ガーネット／奥華子」');
+    await p.waitForFunction(()=>document.querySelector('.yt-comment-local-result-panel textarea')?.value.includes('ガーネット - 奥華子'));
+    assert.match(await p.locator('.yt-comment-local-result-panel').innerText(),/38:12/);
+    await p.locator('.yt-tf-show').click();
+    await p.waitForFunction(()=>document.querySelector('#yt-transcript-fast-panel textarea')?.value.includes('Two'));
+    assert.equal(await p.locator('#yt-transcript-fast-panel textarea').inputValue(),'0:01 One\n1:05 Two');
+    await p.locator('.yt-tf-copy-gpt').click();
+    await p.waitForFunction(()=>window.result.includes('1:05 Two'));
+    await p.evaluate(()=>{document.querySelector('#content-text').textContent='changed';history.pushState({},'','/@test');document.dispatchEvent(new Event('yt-navigate-finish'))});
+    await p.locator('#yt-transcript-fast-root').waitFor({state:'detached'});
+    assert.equal(await p.locator('.yt-comment-local-result-panel').count(),0);
+    assert.deepEqual(errors,[]);
+    console.log('PASS preview, clipboard, timeline, AI dialog, transcript, SPA');
+  } finally {await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});
