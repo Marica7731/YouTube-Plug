@@ -42,8 +42,17 @@ const fixture = `<body>
     if (process.env.LIVE) {
       const exec = require('node:util').promisify(require('node:child_process').execFile);
       await Promise.all(assets.map(async src => {
-        const {stdout} = await exec('curl.exe',['--max-time','16','--retry','1','--retry-all-errors','-fsS',src],{encoding:'buffer'});
-        images.set(src,stdout);
+        try {
+          const {stdout} = await exec('curl.exe',['--max-time','12','--retry','1','--retry-all-errors','-fsS',src],{encoding:'buffer'});
+          images.set(src,stdout);
+        } catch (error) {
+          if (src !== url && src !== thumb) throw error;
+          console.warn('Primary Ririsya CDN unavailable',src === url ? 'original' : 'thumbnail',error.code);
+          if (src === thumb) {
+            const {stdout} = await exec('curl.exe',['--max-time','12','-fsS',alternate+'=w48-h48-c-k-nd'],{encoding:'buffer'});
+            images.set(thumb,stdout);
+          }
+        }
       }));
     }
     let stall = '';
@@ -51,6 +60,7 @@ const fixture = `<body>
       const src = route.request().url().split('?case=')[0];
       if(assets.includes(src)) {
         if(stall && (src===url || (stall==='both' && src===alternate))) return;
+        if(process.env.LIVE && !images.has(src)) return route.abort();
         const headers={'Access-Control-Allow-Origin':'https://www.youtube.com'};
         if(images.has(src)) return route.fulfill({headers,contentType:'image/png',body:images.get(src)});
         return route.fulfill({headers,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>'});
@@ -70,10 +80,17 @@ const fixture = `<body>
       window.ytcfg = {data_:{INNERTUBE_CLIENT_VERSION:'test'}};
     });
     await p.evaluate(script);
+    await p.evaluate(()=>{
+      document.addEventListener('contextmenu',e=>{
+        window.nativeMenus=(window.nativeMenus||0)+1;
+        e.preventDefault();
+      });
+    });
     const img = p.locator('[role=dialog] > img');
     await img.hover();
     const card = p.locator('#yt-plug-preview');
-    assert.equal(await card.locator('img').getAttribute('src'),url);
+    const expected = process.env.LIVE && !images.has(url) ? alternate : url;
+    assert.equal(await card.locator('img').getAttribute('src'),expected);
     await card.locator('img').evaluate(x=>x.decode(),null,{timeout:22000});
     const width = await card.locator('img').evaluate(x=>x.naturalWidth);
     await img.evaluate(x=>x.decode());
@@ -82,30 +99,47 @@ const fixture = `<body>
     const buttons = card.locator('button');
     assert.deepEqual(await buttons.allTextContents(),['地址','图片']);
     await buttons.first().click();
-    assert.equal(await p.evaluate(()=>window.result),url);
+    assert.equal(await p.evaluate(()=>window.result),expected);
     await buttons.last().click();
     await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
-    const pasted = await p.evaluate(async () => {
+    const readPng = () => p.evaluate(async () => {
       const [item] = await navigator.clipboard.read();
       const image = await createImageBitmap(await item.getType('image/png'));
       return [image.width,image.height];
     });
+    const pasted = await readPng();
     console.log('Clipboard PNG',pasted);
     assert.deepEqual(pasted,images.size ? [500,500] : [48,48]);
+    const point=await img.boundingBox();
+    await p.mouse.move(point.x+20,point.y+point.height+3);
+    await p.waitForTimeout(900);
+    assert.equal(await card.count(),1);
+    await p.evaluate(()=>navigator.clipboard.writeText('before preview click'));
+    await card.locator('img').click({button:'right'});
+    await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
+    assert.deepEqual(await readPng(),pasted);
+    assert.equal(await p.evaluate(()=>window.nativeMenus),undefined);
+    await card.locator('img').click({button:'right',modifiers:['Shift']});
+    assert.equal(await p.evaluate(()=>window.nativeMenus),1);
     await p.keyboard.press('Escape');
     await p.locator('#avatar img').hover();
+    await p.locator('#avatar img').click({button:'right'});
+    assert.equal(await p.evaluate(()=>window.nativeMenus),2);
     await p.waitForTimeout(300);
     assert.equal(await card.count(),0);
     stall='first';
     await img.evaluate((x,v)=>x.src=v,thumb+'?case=slow');
     await img.evaluate(x=>x.decode());
-    await img.hover();
+    await p.evaluate(()=>navigator.clipboard.writeText('before direct click'));
+    await img.click({button:'right'});
     await card.waitFor();
     assert.equal(await buttons.last().isDisabled(),true);
     assert.equal(await card.locator('img').getAttribute('src'),alternate+'?case=slow');
     assert.equal(await p.locator('[role=dialog] #yt-plug-preview').count(),1);
-    await buttons.last().click();
     await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
+    assert.equal(await p.evaluate(()=>window.nativeMenus),2);
+    assert.deepEqual(await readPng(),pasted);
+    console.log('PASS slow right click, preview gap, Shift bypass and avatar');
     await p.keyboard.press('Escape');
     stall='both';
     await img.evaluate((x,v)=>x.src=v,thumb+'?case=both');
@@ -144,6 +178,11 @@ const fixture = `<body>
       const icon=p.locator('#images-line img').nth(i);
       await icon.hover();
       await card.locator('img').evaluate(x=>x.decode());
+      if (!i) {
+        await p.locator('#images-line img').nth(1).hover();
+        await card.locator('img').hover();
+        await p.waitForTimeout(350);
+      }
       assert.equal(await card.locator('img').getAttribute('src'),src);
       const size=await card.locator('img').evaluate(x=>[x.naturalWidth,x.naturalHeight]);
       await buttons.first().click();

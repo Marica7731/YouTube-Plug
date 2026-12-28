@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Plug · 表情原图、歌单与字幕
 // @namespace    https://github.com/Marica7731/YouTube-Plug
-// @version      3.2.1
+// @version      3.3.0
 // @updateURL    https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
 // @downloadURL  https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
 // @description  悬停预览会员徽章及自定义表情，复制原图地址或图片，复制评论、整理歌单与跳转时间轴，按需复制或下载转写字幕。
@@ -21,7 +21,7 @@
 // 会员表情、评论与直播聊天。只在悬停时加载原图，保留小图的原生点击行为。
 (() => {
   'use strict';
-  let anchor, card, timer, trigger;
+  let anchor, card, timer, trigger, candidate;
   const imageOrigins = new Set(['https://yt3.googleusercontent.com', 'https://yt3.ggpht.com']);
   const iconSelector = [
     '[class*="emoji" i]', '#emojis', 'yt-emoji-picker-renderer', 'yt-live-chat-emoji-picker-renderer',
@@ -50,9 +50,9 @@
 
   function close() {
     clearTimeout(timer);
-    card?.cancelLoad?.();
+    if (!card?.copying) card?.cancelLoad?.();
     card?.remove();
-    card = anchor = trigger = null;
+    card = anchor = trigger = candidate = null;
   }
 
   function position() {
@@ -124,7 +124,7 @@
     start(url);
   }
 
-  function copyButton(label, action) {
+  function copyButton(label, action, timeout = () => 4000, finish = () => {}) {
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = label;
@@ -138,10 +138,11 @@
       button.disabled = true;
       button.textContent = '复制中';
       try {
+        const limit = timeout();
         await Promise.race([
           action(),
           new Promise((_, reject) => {
-            deadline = setTimeout(() => reject(new Error('剪贴板写入超时')), 4000);
+            deadline = setTimeout(() => reject(new Error('剪贴板写入超时')), limit);
           })
         ]);
         button.textContent = '已复制';
@@ -151,6 +152,7 @@
       } finally {
         clearTimeout(deadline);
         button.disabled = false;
+        finish();
         reset = setTimeout(() => { button.textContent = label; }, 1400);
       }
     };
@@ -174,8 +176,25 @@
     link.append(status);
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;gap:6px;margin-top:6px';
-    let png;
-    const picture = copyButton('图片', () => navigator.clipboard.write([new ClipboardItem({'image/png': png})]));
+    let png, resolvePng, rejectPng;
+    const picture = copyButton('图片', () => {
+      // 右键可能早于原图加载。立即提交剪贴板操作以保留用户手势。
+      box.copying = true;
+      const data = png || new Promise((resolve, reject) => {
+        resolvePng = resolve;
+        rejectPng = reject;
+      });
+      return navigator.clipboard.write([new ClipboardItem({'image/png': data})]);
+    }, () => png ? 4000 : 13000, () => {
+      box.copying = false;
+      resolvePng = rejectPng = null;
+      picture.disabled = !png;
+    });
+    box.copyImage = () => {
+      if (box.copying || box.failed) return;
+      picture.disabled = false;
+      picture.click();
+    };
     picture.disabled = true;
     picture.style.opacity = '0.55';
     actions.append(copyButton('地址', () => GM_setClipboard(link.href, 'text')), picture);
@@ -186,25 +205,24 @@
     position();
     loadOriginal(url, box, (image, blob) => {
       png = blob;
+      resolvePng?.(blob);
       link.href = image.src;
       link.title = image.naturalWidth + ' × ' + image.naturalHeight + ' · 点击打开原图';
       image.style.cssText = status.style.cssText;
       image.style.display = 'block';
       image.alt = img.alt || '原图';
       status.replaceWith(image);
-      picture.disabled = false;
+      picture.disabled = !!box.copying;
       picture.style.opacity = '1';
     }, () => {
+      box.failed = true;
+      rejectPng?.(new Error('原图加载失败'));
+      picture.disabled = true;
       status.textContent = '原图加载失败，移开再悬停重试';
     });
   }
 
-  document.addEventListener('pointerover', e => {
-    if (e.pointerType === 'touch') return;
-    if (card?.contains(e.target) || trigger === e.target) {
-      clearTimeout(timer);
-      return;
-    }
+  function imageAt(e) {
     // 表情选择器有时对 img 设置 pointer-events:none，事件落在外层按钮。
     let img = e.composedPath().find(node => node instanceof HTMLImageElement);
     if (!img && e.target instanceof HTMLElement && e.target.offsetWidth <= 96 && e.target.offsetHeight <= 96) {
@@ -213,22 +231,70 @@
         return r.left <= e.clientX && e.clientX < r.right && r.top <= e.clientY && e.clientY < r.bottom;
       });
     }
+    return img;
+  }
+
+  function openFor(target, img, url) {
+    close();
+    trigger = target;
+    anchor = img;
+    show(img, url);
+  }
+
+  document.addEventListener('contextmenu', e => {
+    if (e.shiftKey || e.button !== 2) return;
+    const onPreview = card?.querySelector('a')?.contains(e.target);
+    const img = onPreview ? anchor : imageAt(e);
     const url = originalUrl(img);
     if (!url) return;
-    close();
-    trigger = e.target;
-    anchor = img;
-    timer = setTimeout(() => show(anchor, url), 110);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    clearTimeout(timer);
+    candidate = null;
+    if (anchor !== img || !card || card.failed) openFor(onPreview ? trigger : e.target, img, url);
+    card?.copyImage();
+  }, true);
+
+  document.addEventListener('pointerover', e => {
+    if (e.pointerType === 'touch') return;
+    if (card?.contains(e.target) || trigger === e.target) {
+      clearTimeout(timer);
+      candidate = null;
+      return;
+    }
+    const img = imageAt(e);
+    const url = originalUrl(img);
+    if (!url) return;
+    // 穿过相邻表情时保留当前预览，停留后才切换。
+    clearTimeout(timer);
+    candidate = e.target;
+    timer = setTimeout(() => openFor(e.target, img, url), card ? 280 : 110);
   }, true);
   document.addEventListener('pointerout', e => {
-    if (e.target !== trigger && !card?.contains(e.target)) return;
+    if (e.target !== candidate && e.target !== trigger && !card?.contains(e.target)) return;
     clearTimeout(timer);
-    if (!card) close();
-    else timer = setTimeout(close, 220);
+    candidate = null;
+    if (card && !card.contains(e.relatedTarget) && e.relatedTarget !== trigger) {
+      timer = setTimeout(close, 700);
+    }
+  }, true);
+  // 鼠标停在小图与浮层之间的缝隙时，维持预览，直到真正离开。
+  document.addEventListener('pointermove', e => {
+    if (!card || candidate || card.contains(e.target) || e.target === trigger) return;
+    const a = anchor.getBoundingClientRect();
+    const b = card.getBoundingClientRect();
+    const between = e.clientX >= b.left && e.clientX <= b.right &&
+      e.clientY >= Math.min(a.bottom,b.bottom) && e.clientY <= Math.max(a.top,b.top);
+    if (between) {
+      clearTimeout(timer);
+      timer = null;
+    } else if (!timer) timer = setTimeout(close, 700);
   }, true);
   document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); }, true);
   document.addEventListener('yt-navigate-start', close, true);
-  window.addEventListener('scroll', close, true);
+  window.addEventListener('scroll', e => {
+    if (e.target === document || e.target?.contains?.(anchor)) close();
+  }, true);
   window.addEventListener('resize', close);
 })();
 
