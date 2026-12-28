@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name         YouTube Plug · 表情原图、歌单与字幕
 // @namespace    https://github.com/Marica7731/YouTube-Plug
-// @version      3.1.1
+// @version      3.2.0
 // @updateURL    https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
 // @downloadURL  https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
-// @description  悬停预览会员表情，复制原图地址或图片，复制评论、整理歌单与跳转时间轴，按需复制或下载转写字幕。
+// @description  悬停预览会员徽章及自定义表情，复制原图地址或图片，复制评论、整理歌单与跳转时间轴，按需复制或下载转写字幕。
 // @author       Marica7731
 // @match        https://www.youtube.com/*
 // @match        https://youtu.be/*
@@ -22,20 +22,29 @@
 (() => {
   'use strict';
   let anchor, card, timer, trigger;
+  const imageOrigins = new Set(['https://yt3.googleusercontent.com', 'https://yt3.ggpht.com']);
+  const iconSelector = [
+    '[class*="emoji" i]', '#emojis', 'yt-emoji-picker-renderer', 'yt-live-chat-emoji-picker-renderer',
+    'ytd-sponsorships-perk-renderer #images-line', 'ytd-sponsor-comment-badge-renderer',
+    'yt-live-chat-author-badge-renderer', '#sponsor-badge', '#author-badges',
+    '[class*="badge" i]', '[alt^=":"][alt$=":"]'
+  ].join(',');
   function originalUrl(img) {
     if (!(img instanceof HTMLImageElement) || img.closest('#yt-plug-preview')) return;
     const url = new URL(img.currentSrc || img.src || location.href, location.href);
-    if (url.origin !== 'https://yt3.googleusercontent.com') return;
+    if (!imageOrigins.has(url.origin) || url.username || url.password) return;
     const size = /=(?:w(\d+)-h(\d+)|s(\d+))(?:-[\w-]+)?$/.exec(url.pathname);
-    if (!size || (size[1] !== size[2]) || Number(size[1] || size[3]) > 256) return;
-    if (img.closest('yt-avatar-shape,yt-img-shadow#avatar,#author-photo,#avatar,#avatar-link,[class*="Avatar"],[class*="badge" i],#sponsor-photo')) return;
-    const emoji = img.matches('[class*="emoji" i], [alt^=":"][alt$=":"]') ||
-      img.closest('[class*="emoji" i],#emojis,yt-emoji-picker-renderer,yt-live-chat-emoji-picker-renderer');
-    // 会员弹窗部分版本只有普通 img，没有 emoji class。
-    const member = img.closest('ytd-sponsorships-offer-renderer,ytd-sponsorships-perk-renderer,yt-dialog-renderer,tp-yt-paper-dialog,[role="dialog"],dialog') ||
-      location.pathname.endsWith('/membership');
-    if (!emoji && !(member && size[1] && size[0].includes('-nd') && img.width <= 72)) return;
-    url.pathname = url.pathname.slice(0, size.index);
+    if (img.closest('yt-avatar-shape,#author-photo,#avatar,#avatar-link,[class*="avatar" i],#sponsor-photo')) return;
+    if (!img.closest(iconSelector)) {
+      // 有些权益面板仅提供普通 img，限制为小尺寸、带 -nd 的方形图片。
+      const member = img.closest('ytd-sponsorships-offer-renderer,ytd-sponsorships-perk-renderer,yt-dialog-renderer,tp-yt-paper-dialog,[role="dialog"],dialog') ||
+        location.pathname.endsWith('/membership');
+      if (!member || !size?.[0].includes('-nd') || Math.max(img.width,img.height) > 72) return;
+    }
+    if (size) {
+      if (size[1] !== size[2]) return;
+      url.pathname = url.pathname.slice(0, size.index);
+    } else if (url.pathname.includes('=')) return;
     return url.href;
   }
 
@@ -133,7 +142,8 @@
     };
     link.append(preview);
     box.append(link, actions);
-    document.body.append(box);
+    // 原生模态框外部的节点会被浏览器禁止交互。
+    (img.closest('dialog[open]') || document.body).append(box);
     box.showPopover?.();
     position();
     preview.src = url;
@@ -146,9 +156,13 @@
       return;
     }
     // 表情选择器有时对 img 设置 pointer-events:none，事件落在外层按钮。
-    const img = e.target instanceof HTMLImageElement ? e.target :
-      e.target.firstElementChild instanceof HTMLImageElement && e.target.childElementCount === 1 && e.target.offsetWidth <= 90
-        ? e.target.firstElementChild : null;
+    let img = e.composedPath().find(node => node instanceof HTMLImageElement);
+    if (!img && e.target instanceof HTMLElement && e.target.offsetWidth <= 96 && e.target.offsetHeight <= 96) {
+      img = Array.from(e.target.querySelectorAll('img')).find(node => {
+        const r = node.getBoundingClientRect();
+        return r.left <= e.clientX && e.clientX < r.right && r.top <= e.clientY && e.clientY < r.bottom;
+      });
+    }
     const url = originalUrl(img);
     if (!url) return;
     close();

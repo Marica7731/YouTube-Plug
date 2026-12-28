@@ -17,6 +17,11 @@ assert.equal(download.href,'https://raw.githubusercontent.com/Marica7731/YouTube
 assert.equal(update.href,download.href);
 const url = 'https://yt3.googleusercontent.com/SV9SB2jQdpR7PaDOusFKOwkQGU0CNmWqk4kifzg4O0FYKM0qBpe3BnBUjMdlSCO5johEz_qM';
 const thumb = url + '=w48-h48-c-k-nd';
+const badge = 'https://yt3.ggpht.com/BSKKKZhpacBkzHpt0DtqV5zqfyBjFalmHHhLSkb9Ul6ogOa5q02hKjBpkFPljzsZomsfXAUq';
+const emoji = 'https://yt3.ggpht.com/O8fuWi7A5Bp-eIPvRkyYEi735STqr4WTC6wZaAyRDunPQvuiFinrAVne6mJUIfrh-QLVj6rsYjw';
+const badgeThumb = badge + '=s64-k-nd';
+const emojiThumb = emoji + '=w48-h48-c-k-nd';
+const assets = [url,thumb,badge,badgeThumb,emoji,emojiThumb];
 const fixture = `<body>
 <div role="dialog"><img width="48" height="48" src="${thumb}"></div>
 <div id="avatar"><img width="48" height="48" src="${thumb}"></div>
@@ -35,17 +40,17 @@ const fixture = `<body>
     const images = new Map();
     if (process.env.LIVE) {
       const exec = require('node:util').promisify(require('node:child_process').execFile);
-      await Promise.all([url,thumb].map(async src => {
-        const {stdout} = await exec('curl.exe',['--max-time','24','-fsS',src],{encoding:'buffer'});
+      await Promise.all(assets.map(async src => {
+        const {stdout} = await exec('curl.exe',['--max-time','16','--retry','1','--retry-all-errors','-fsS',src],{encoding:'buffer'});
         images.set(src,stdout);
       }));
     }
     await p.route('**/*', async route => {
       const src = route.request().url();
-      if(src === 'https://www.youtube.com/fixture-original') {
-        return route.fulfill({contentType:'image/png',body:images.get(url)});
+      if(src.startsWith('https://www.youtube.com/fixture-original?')) {
+        return route.fulfill({contentType:'image/png',body:images.get(new URL(src).searchParams.get('url'))});
       }
-      if(src === thumb || src === url) {
+      if(assets.includes(src)) {
         if(images.has(src)) return route.fulfill({contentType:'image/png',body:images.get(src)});
         return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>'});
       }
@@ -67,7 +72,7 @@ const fixture = `<body>
           canvas.toBlob(response=>opts.onload({status:200,response}), 'image/webp');
           return;
         }
-        const response = await fetch('/fixture-original');
+        const response = await fetch('/fixture-original?url='+encodeURIComponent(opts.url));
         opts.onload({status:response.status,response:await response.blob()});
       };
       window.GM_getValue = (_,v) => v;
@@ -103,6 +108,50 @@ const fixture = `<body>
     await p.locator('#avatar img').hover();
     await p.waitForTimeout(300);
     assert.equal(await card.count(),0);
+    await p.evaluate(({badgeThumb,emojiThumb})=>{
+      history.pushState({},'','/@Leona_Shishigami');
+      const dialog = document.createElement('dialog');
+      dialog.innerHTML = `<ytd-sponsorships-perk-renderer><div id="images-line">
+        <yt-img-shadow><img width="32" height="32" src="${badgeThumb}"></yt-img-shadow>
+        <yt-img-shadow><img width="32" height="32" src="${emojiThumb}"></yt-img-shadow>
+        </div></ytd-sponsorships-perk-renderer>`;
+      document.body.append(dialog);
+      dialog.showModal();
+    },{badgeThumb,emojiThumb});
+    for(const [i,src] of [badge,emoji].entries()){
+      const icon=p.locator('#images-line img').nth(i);
+      await icon.hover();
+      await card.locator('img').evaluate(x=>x.decode());
+      assert.equal(await card.locator('img').getAttribute('src'),src);
+      const size=await card.locator('img').evaluate(x=>[x.naturalWidth,x.naturalHeight]);
+      await buttons.first().click();
+      assert.equal(await p.evaluate(()=>window.result),src);
+      await buttons.last().click();
+      await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
+      assert.equal(await p.evaluate(()=>window.requested),src);
+      const dims=await p.evaluate(async()=>{
+        const [item]=await navigator.clipboard.read();
+        const bitmap=await createImageBitmap(await item.getType('image/png'));
+        return [bitmap.width,bitmap.height];
+      });
+      assert.deepEqual(dims,size);
+      console.log(i ? 'Leona emoji' : 'Leona badge',await icon.evaluate(x=>x.naturalWidth),'-> PNG',dims);
+      await p.mouse.move(1,1);
+      await card.waitFor({state:'detached'});
+    }
+    await p.evaluate(({badgeThumb,emojiThumb})=>{
+      document.querySelector('dialog').remove();
+      document.body.insertAdjacentHTML('afterbegin',`<div id="extra">
+        <yt-live-chat-author-badge-renderer><img src="${badgeThumb}"></yt-live-chat-author-badge-renderer>
+        <ytd-sponsor-comment-badge-renderer><img src="${badgeThumb}"></ytd-sponsor-comment-badge-renderer>
+        <button class="emoji-picker"><span style="pointer-events:none"><img src="${emojiThumb}"></span></button>
+        </div>`);
+    },{badgeThumb,emojiThumb});
+    for(const [i,src] of [badge,badge,emoji].entries()){
+      await p.locator('#extra > *').nth(i).hover();
+      assert.equal(await card.locator('img').getAttribute('src'),src);
+      await p.keyboard.press('Escape');
+    }
     await p.evaluate(()=>{history.pushState({},'','/watch?v=abcdefghijk');document.dispatchEvent(new Event('yt-navigate-finish'))});
     const songs=p.locator('.yt-comment-local-result-panel textarea').first();
     const out=await songs.inputValue();
