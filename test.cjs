@@ -21,7 +21,8 @@ const badge = 'https://yt3.ggpht.com/BSKKKZhpacBkzHpt0DtqV5zqfyBjFalmHHhLSkb9Ul6
 const emoji = 'https://yt3.ggpht.com/O8fuWi7A5Bp-eIPvRkyYEi735STqr4WTC6wZaAyRDunPQvuiFinrAVne6mJUIfrh-QLVj6rsYjw';
 const badgeThumb = badge + '=s64-k-nd';
 const emojiThumb = emoji + '=w48-h48-c-k-nd';
-const assets = [url,thumb,badge,badgeThumb,emoji,emojiThumb];
+const alternate = url.replace("googleusercontent.com","ggpht.com");
+const assets = [url,alternate,thumb,badge,badgeThumb,emoji,emojiThumb];
 const fixture = `<body>
 <div role="dialog"><img width="48" height="48" src="${thumb}"></div>
 <div id="avatar"><img width="48" height="48" src="${thumb}"></div>
@@ -45,14 +46,14 @@ const fixture = `<body>
         images.set(src,stdout);
       }));
     }
+    let stall = '';
     await p.route('**/*', async route => {
-      const src = route.request().url();
-      if(src.startsWith('https://www.youtube.com/fixture-original?')) {
-        return route.fulfill({contentType:'image/png',body:images.get(new URL(src).searchParams.get('url'))});
-      }
+      const src = route.request().url().split('?case=')[0];
       if(assets.includes(src)) {
-        if(images.has(src)) return route.fulfill({contentType:'image/png',body:images.get(src)});
-        return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>'});
+        if(stall && (src===url || (stall==='both' && src===alternate))) return;
+        const headers={'Access-Control-Allow-Origin':'https://www.youtube.com'};
+        if(images.has(src)) return route.fulfill({headers,contentType:'image/png',body:images.get(src)});
+        return route.fulfill({headers,contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>'});
       }
       if(src.includes('/youtubei/v1/get_panel')) return route.fulfill({json:{segments:[
         {transcriptSegmentViewModel:{timestamp:'0:01',simpleText:'One'}},
@@ -62,25 +63,14 @@ const fixture = `<body>
       return route.abort();
     });
     await p.goto('https://www.youtube.com/@RirisyaMusic/membership',{waitUntil:'domcontentloaded'});
-    await p.evaluate(live => {
+    await p.evaluate(() => {
       window.GM_setClipboard = text => window.result = text;
-      window.GM_xmlhttpRequest = async opts => {
-        window.requested = opts.url;
-        if (!live) {
-          const canvas = document.createElement('canvas');
-          canvas.width = canvas.height = 48;
-          canvas.toBlob(response=>opts.onload({status:200,response}), 'image/webp');
-          return;
-        }
-        const response = await fetch('/fixture-original?url='+encodeURIComponent(opts.url));
-        opts.onload({status:response.status,response:await response.blob()});
-      };
       window.GM_getValue = (_,v) => v;
       window.GM_addStyle = css => document.head.appendChild(document.createElement('style')).textContent = css;
       window.ytcfg = {data_:{INNERTUBE_CLIENT_VERSION:'test'}};
-    }, !!images.size);
+    });
     await p.evaluate(script);
-    const img = p.locator('[role=dialog] img');
+    const img = p.locator('[role=dialog] > img');
     await img.hover();
     const card = p.locator('#yt-plug-preview');
     assert.equal(await card.locator('img').getAttribute('src'),url);
@@ -93,10 +83,8 @@ const fixture = `<body>
     assert.deepEqual(await buttons.allTextContents(),['地址','图片']);
     await buttons.first().click();
     assert.equal(await p.evaluate(()=>window.result),url);
-    assert.equal(await p.evaluate(()=>window.requested), undefined);
     await buttons.last().click();
     await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
-    assert.equal(await p.evaluate(()=>window.requested),url);
     const pasted = await p.evaluate(async () => {
       const [item] = await navigator.clipboard.read();
       const image = await createImageBitmap(await item.getType('image/png'));
@@ -108,6 +96,40 @@ const fixture = `<body>
     await p.locator('#avatar img').hover();
     await p.waitForTimeout(300);
     assert.equal(await card.count(),0);
+    stall='first';
+    await img.evaluate((x,v)=>x.src=v,thumb+'?case=slow');
+    await img.evaluate(x=>x.decode());
+    await img.hover();
+    await card.waitFor();
+    assert.equal(await buttons.last().isDisabled(),true);
+    assert.equal(await card.locator('img').getAttribute('src'),alternate+'?case=slow');
+    assert.equal(await p.locator('[role=dialog] #yt-plug-preview').count(),1);
+    await buttons.last().click();
+    await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
+    await p.keyboard.press('Escape');
+    stall='both';
+    await img.evaluate((x,v)=>x.src=v,thumb+'?case=both');
+    await img.evaluate(x=>x.decode());
+    await p.locator('#avatar img').hover();
+    await img.hover();
+    await card.getByText(/原图加载失败/).waitFor({timeout:11000});
+    assert.equal(await buttons.last().isDisabled(),true);
+    await p.keyboard.press('Escape');
+    stall='';
+    await img.evaluate((x,v)=>x.src=v,thumb);
+    await img.evaluate(x=>x.decode());
+    await p.locator('#avatar img').hover();
+    await img.hover();
+    await card.locator('img').waitFor();
+    await p.evaluate(()=>{
+      Object.defineProperty(navigator.clipboard,'write',{configurable:true,value:()=>new Promise(()=>{})});
+    });
+    await buttons.last().click();
+    await card.getByText('复制失败').waitFor({timeout:5500});
+    assert.equal(await buttons.last().isEnabled(),true);
+    await p.evaluate(()=>{delete navigator.clipboard.write});
+    await p.keyboard.press('Escape');
+    console.log('PASS alternate host, both hosts stalled, clipboard timeout and recovery');
     await p.evaluate(({badgeThumb,emojiThumb})=>{
       history.pushState({},'','/@Leona_Shishigami');
       const dialog = document.createElement('dialog');
@@ -128,7 +150,6 @@ const fixture = `<body>
       assert.equal(await p.evaluate(()=>window.result),src);
       await buttons.last().click();
       await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
-      assert.equal(await p.evaluate(()=>window.requested),src);
       const dims=await p.evaluate(async()=>{
         const [item]=await navigator.clipboard.read();
         const bitmap=await createImageBitmap(await item.getType('image/png'));

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Plug · 表情原图、歌单与字幕
 // @namespace    https://github.com/Marica7731/YouTube-Plug
-// @version      3.2.0
+// @version      3.2.1
 // @updateURL    https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
 // @downloadURL  https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
 // @description  悬停预览会员徽章及自定义表情，复制原图地址或图片，复制评论、整理歌单与跳转时间轴，按需复制或下载转写字幕。
@@ -50,6 +50,7 @@
 
   function close() {
     clearTimeout(timer);
+    card?.cancelLoad?.();
     card?.remove();
     card = anchor = trigger = null;
   }
@@ -64,28 +65,63 @@
     card.style.top = Math.max(4, top) + 'px';
   }
 
-  async function originalPng(url) {
-    // 预览图片跨域，直接绘到画布会污染画布。仅在点击时匿名读取原图。
-    const blob = await new Promise((resolve, reject) => {
-      GM_xmlhttpRequest({
-        method: 'GET', url, anonymous: true, responseType: 'blob', timeout: 15000,
-        onload: r => r.status === 200 && r.response?.size
-          ? resolve(r.response) : reject(new Error('原图请求失败 ' + r.status)),
-        onerror: () => reject(new Error('无法获取原图')),
-        ontimeout: () => reject(new Error('原图读取超时')),
-        onabort: () => reject(new Error('原图读取取消'))
-      });
-    });
-    if (blob.type === 'image/png') return blob;
-    const bitmap = await createImageBitmap(blob);
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      canvas.getContext('2d').drawImage(bitmap, 0, 0);
-      return await new Promise((resolve, reject) => canvas.toBlob(
-        png => png ? resolve(png) : reject(new Error('图片转换失败')), 'image/png'));
-    } finally { bitmap.close(); }
+  // 用同一张匿名跨域图片生成预览和剪贴板 PNG。首域慢时并行尝试另一个 YouTube 图床。
+  function loadOriginal(url, box, ready, failed) {
+    const alternate = new URL(url);
+    alternate.hostname = alternate.hostname === 'yt3.ggpht.com' ? 'yt3.googleusercontent.com' : 'yt3.ggpht.com';
+    const pending = new Set();
+    let done = false, startedSecond = false;
+    const slow = setTimeout(second, 1200);
+    const deadline = setTimeout(fail, 9000);
+
+    function stop(winner) {
+      done = true;
+      clearTimeout(slow);
+      clearTimeout(deadline);
+      for (const image of pending) {
+        image.onload = image.onerror = null;
+        if (image !== winner) image.removeAttribute('src');
+      }
+      pending.clear();
+    }
+    function fail() {
+      stop();
+      failed();
+    }
+    function second() {
+      if (done || startedSecond) return;
+      startedSecond = true;
+      start(alternate.href);
+    }
+    function start(src) {
+      const image = new Image();
+      pending.add(image);
+      image.crossOrigin = 'anonymous';
+      image.onerror = () => {
+        if (done) return;
+        pending.delete(image);
+        second();
+        if (!pending.size) fail();
+      };
+      image.onload = () => {
+        if (done) return;
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = image.naturalWidth;
+          canvas.height = image.naturalHeight;
+          canvas.getContext('2d').drawImage(image, 0, 0);
+          canvas.toBlob(blob => {
+            if (done) return;
+            if (!blob) return image.onerror();
+            stop(image);
+            ready(image, blob);
+          }, 'image/png');
+        } catch { image.onerror(); }
+      };
+      image.src = src;
+    }
+    box.cancelLoad = () => stop();
+    start(url);
   }
 
   function copyButton(label, action) {
@@ -95,17 +131,25 @@
     button.title = '复制原图' + (label === '地址' ? '地址' : '');
     button.style.cssText = 'flex:1;min-width:0;padding:7px;color:white;background:#444;border:0;border-radius:9px;cursor:pointer;font:inherit';
     let reset;
-    button.onclick = async () => {
+    button.onclick = async event => {
+      event.stopPropagation();
+      let deadline;
       clearTimeout(reset);
       button.disabled = true;
       button.textContent = '复制中';
       try {
-        await action();
+        await Promise.race([
+          action(),
+          new Promise((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('剪贴板写入超时')), 4000);
+          })
+        ]);
         button.textContent = '已复制';
       } catch (error) {
         console.warn('[YouTube Plug] 复制失败', error);
-        button.textContent = '复制失败';
+        button.textContent = error?.name === 'NotAllowedError' ? '请允许复制' : '复制失败';
       } finally {
+        clearTimeout(deadline);
         button.disabled = false;
         reset = setTimeout(() => { button.textContent = label; }, 1400);
       }
@@ -124,29 +168,35 @@
     link.target = '_blank';
     link.rel = 'noopener noreferrer';
     link.title = '打开原图，也可右键复制图片';
-    const preview = new Image();
-    preview.alt = img.alt || '加载中…';
-    preview.style.cssText = 'display:block;object-fit:contain;width:min(288px,80vw,65vh);height:min(288px,80vw,65vh);margin:auto;border-radius:8px;background:#383838';
+    const status = document.createElement('span');
+    status.style.cssText = 'display:grid;place-items:center;width:min(288px,80vw,65vh);height:min(288px,80vw,65vh);margin:auto;border-radius:8px;background:#383838;color:white;object-fit:contain';
+    status.textContent = '正在加载原图…';
+    link.append(status);
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;gap:6px;margin-top:6px';
-    actions.append(
-      copyButton('地址', () => GM_setClipboard(url, 'text')),
-      copyButton('图片', () => {
-        // 在点击事件内发起写入，原图下载和解码完成后再交给剪贴板。
-        return navigator.clipboard.write([new ClipboardItem({'image/png': originalPng(url)})]);
-      })
-    );
-    preview.onerror = () => { preview.alt = '原图加载失败，点击重试打开'; };
-    preview.onload = () => {
-      link.title = preview.naturalWidth + ' × ' + preview.naturalHeight + ' · 点击打开原图';
-    };
-    link.append(preview);
+    let png;
+    const picture = copyButton('图片', () => navigator.clipboard.write([new ClipboardItem({'image/png': png})]));
+    picture.disabled = true;
+    picture.style.opacity = '0.55';
+    actions.append(copyButton('地址', () => GM_setClipboard(link.href, 'text')), picture);
     box.append(link, actions);
     // 原生模态框外部的节点会被浏览器禁止交互。
-    (img.closest('dialog[open]') || document.body).append(box);
+    (img.closest('dialog[open],tp-yt-paper-dialog,[role="dialog"]') || document.body).append(box);
     box.showPopover?.();
     position();
-    preview.src = url;
+    loadOriginal(url, box, (image, blob) => {
+      png = blob;
+      link.href = image.src;
+      link.title = image.naturalWidth + ' × ' + image.naturalHeight + ' · 点击打开原图';
+      image.style.cssText = status.style.cssText;
+      image.style.display = 'block';
+      image.alt = img.alt || '原图';
+      status.replaceWith(image);
+      picture.disabled = false;
+      picture.style.opacity = '1';
+    }, () => {
+      status.textContent = '原图加载失败，移开再悬停重试';
+    });
   }
 
   document.addEventListener('pointerover', e => {
