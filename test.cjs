@@ -2,6 +2,19 @@
 const {chromium} = require('playwright-core');
 const assert = require('node:assert/strict');
 const script = require('node:fs').readFileSync('YouTube-Plug.user.js','utf8');
+const metadata = script.split('// ==/UserScript==')[0];
+function field(name) {
+  const matches = [...metadata.matchAll(new RegExp('^// @' + name + '\\s+(.+)$','gm'))];
+  assert.equal(matches.length,1,'Expected one @' + name);
+  return matches[0][1].trim();
+}
+assert.match(field('version'),/^\d+\.\d+\.\d+$/);
+assert.equal(field('namespace'),'https://github.com/Marica7731/YouTube-Plug');
+assert.equal(field('name'),'YouTube Plug · 表情原图、歌单与字幕');
+const download = new URL(field('downloadURL'));
+const update = new URL(field('updateURL'));
+assert.equal(download.href,'https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js');
+assert.equal(update.href,download.href);
 const url = 'https://yt3.googleusercontent.com/SV9SB2jQdpR7PaDOusFKOwkQGU0CNmWqk4kifzg4O0FYKM0qBpe3BnBUjMdlSCO5johEz_qM';
 const thumb = url + '=w48-h48-c-k-nd';
 const fixture = `<body>

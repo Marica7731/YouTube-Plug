@@ -1,10 +1,14 @@
-# YouTube Plug 3.1.0
+# YouTube Plug 3.1.1
 
 一个 Tampermonkey 脚本，合并评论工具 2.9.1 和转写文稿提取器 2.1.0，并加入会员表情原图预览。
 
 ## 安装
 
-在油猴管理面板中停用这两份旧脚本，新建脚本，用 [YouTube-Plug.user.js](YouTube-Plug.user.js) 全文覆盖模板并保存，然后刷新 YouTube。也可以在管理面板的实用工具中从本地文件导入。新版使用独立名称和命名空间，旧版的 AI 设置不会自动迁移。
+安装 Tampermonkey 后，点击 [安装或更新 YouTube Plug](https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js)，在油猴页面确认后刷新 YouTube。
+
+从 3.0.0 或 3.1.0 升级时需要先点击一次上面的链接，覆盖同名脚本。请保留已有安装和设置。开启油猴的脚本更新检查后，后续版本会按油猴的检查周期获取，也可在管理面板手动检查更新。原先独立的评论和转写脚本请停用。
+
+维护者发布时递增 `@version` 并将测试通过的脚本推送到 `main`。检查和下载都使用同一个公开的脚本 URL，GitHub Release 附件仅用于存档。
 
 ## 使用
 

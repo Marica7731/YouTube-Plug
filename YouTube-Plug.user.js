@@ -1,7 +1,9 @@
 // ==UserScript==
 // @name         YouTube Plug · 表情原图、歌单与字幕
 // @namespace    https://github.com/Marica7731/YouTube-Plug
-// @version      3.1.0
+// @version      3.1.1
+// @updateURL    https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
+// @downloadURL  https://raw.githubusercontent.com/Marica7731/YouTube-Plug/refs/heads/main/YouTube-Plug.user.js
 // @description  悬停预览会员表情，复制原图地址或图片，复制评论、整理歌单与跳转时间轴，按需复制或下载转写字幕。
 // @author       Marica7731
 // @match        https://www.youtube.com/*
