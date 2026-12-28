@@ -14,9 +14,11 @@ const fixture = `<body>
   const browser = await chromium.launch({channel:'chrome'});
   try {
     const p = await browser.newPage();
+    await p.context().grantPermissions(['clipboard-read','clipboard-write'], {origin:'https://www.youtube.com'});
     p.setDefaultTimeout(5000);
     const errors = [];
     p.on('pageerror', e => errors.push(e.message));
+    p.on('console', m => { if (m.type() === 'warning') console.warn(m.text()); });
     const images = new Map();
     if (process.env.LIVE) {
       const exec = require('node:util').promisify(require('node:child_process').execFile);
@@ -27,6 +29,9 @@ const fixture = `<body>
     }
     await p.route('**/*', async route => {
       const src = route.request().url();
+      if(src === 'https://www.youtube.com/fixture-original') {
+        return route.fulfill({contentType:'image/png',body:images.get(url)});
+      }
       if(src === thumb || src === url) {
         if(images.has(src)) return route.fulfill({contentType:'image/png',body:images.get(src)});
         return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"/>'});
@@ -39,12 +44,23 @@ const fixture = `<body>
       return route.abort();
     });
     await p.goto('https://www.youtube.com/@RirisyaMusic/membership',{waitUntil:'domcontentloaded'});
-    await p.evaluate(() => {
+    await p.evaluate(live => {
       window.GM_setClipboard = text => window.result = text;
+      window.GM_xmlhttpRequest = async opts => {
+        window.requested = opts.url;
+        if (!live) {
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 48;
+          canvas.toBlob(response=>opts.onload({status:200,response}), 'image/webp');
+          return;
+        }
+        const response = await fetch('/fixture-original');
+        opts.onload({status:response.status,response:await response.blob()});
+      };
       window.GM_getValue = (_,v) => v;
       window.GM_addStyle = css => document.head.appendChild(document.createElement('style')).textContent = css;
       window.ytcfg = {data_:{INNERTUBE_CLIENT_VERSION:'test'}};
-    });
+    }, !!images.size);
     await p.evaluate(script);
     const img = p.locator('[role=dialog] img');
     await img.hover();
@@ -55,8 +71,21 @@ const fixture = `<body>
     await img.evaluate(x=>x.decode());
     console.log('image width',await img.evaluate(x=>x.naturalWidth),width);
     if(images.size) assert.ok(width > 48);
-    await card.locator('button').click();
+    const buttons = card.locator('button');
+    assert.deepEqual(await buttons.allTextContents(),['地址','图片']);
+    await buttons.first().click();
     assert.equal(await p.evaluate(()=>window.result),url);
+    assert.equal(await p.evaluate(()=>window.requested), undefined);
+    await buttons.last().click();
+    await p.waitForFunction(()=>document.querySelector('#yt-plug-preview button:last-child')?.textContent === '已复制');
+    assert.equal(await p.evaluate(()=>window.requested),url);
+    const pasted = await p.evaluate(async () => {
+      const [item] = await navigator.clipboard.read();
+      const image = await createImageBitmap(await item.getType('image/png'));
+      return [image.width,image.height];
+    });
+    console.log('Clipboard PNG',pasted);
+    assert.deepEqual(pasted,images.size ? [500,500] : [48,48]);
     await p.keyboard.press('Escape');
     await p.locator('#avatar img').hover();
     await p.waitForTimeout(300);
